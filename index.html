@@ -1,0 +1,930 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>분자 서바이벌: 상태 변화 마스터</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        body, html {
+            margin: 0; padding: 0; width: 100%; height: 100%;
+            overflow: hidden; background-color: #0f172a; color: white;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            touch-action: none; user-select: none;
+            -webkit-user-select: none; /* 사파리 텍스트 선택 방지 */
+        }
+        canvas { display: block; }
+        .panel {
+            background: rgba(15, 23, 42, 0.85);
+            border: 1px solid rgba(255, 255, 255, 0.15);
+            backdrop-filter: blur(8px);
+        }
+        @keyframes fadeIn { from { opacity: 0; transform: scale(0.95); } to { opacity: 1; transform: scale(1); } }
+        .animate-fade-in { animation: fadeIn 0.3s ease-out forwards; }
+        .boss-warning { animation: pulseWarning 1s infinite alternate; }
+        @keyframes pulseWarning { from { box-shadow: 0 0 10px red; border-color: red; } to { box-shadow: 0 0 30px darkred; border-color: darkred; } }
+        
+        /* 커스텀 스크롤바 (모바일 레벨업 텍스트용) */
+        ::-webkit-scrollbar { width: 4px; }
+        ::-webkit-scrollbar-track { background: rgba(0,0,0,0.2); }
+        ::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.3); border-radius: 4px; }
+        
+        /* 조이스틱 스타일 */
+        #joystick-zone {
+            position: absolute;
+            bottom: 20px;
+            right: 20px;
+            width: 120px;
+            height: 120px;
+            background: rgba(255, 255, 255, 0.1);
+            border: 2px solid rgba(255, 255, 255, 0.3);
+            border-radius: 50%;
+            pointer-events: auto;
+            touch-action: none;
+            display: none; /* 기본적으로 숨김, 게임 시작 시 표시 */
+            z-index: 20;
+        }
+        #joystick-knob {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            width: 50px;
+            height: 50px;
+            background: rgba(255, 255, 255, 0.5);
+            border-radius: 50%;
+            transform: translate(-50%, -50%);
+            box-shadow: 0 0 10px rgba(0,0,0,0.5);
+            pointer-events: none;
+        }
+        /* 데스크탑에서는 조이스틱 숨김, 모바일에서만 표시 */
+        @media (min-width: 768px) {
+            #joystick-zone { display: none !important; }
+        }
+    </style>
+</head>
+<body>
+
+<canvas id="gameCanvas" class="absolute inset-0 z-0"></canvas>
+
+<!-- 최상단 레벨업 경험치 바 -->
+<div id="xpBarContainer" class="absolute top-0 left-0 w-full h-1 md:h-1.5 bg-gray-800 z-10 hidden">
+    <div id="xpBar" class="h-full bg-blue-500 transition-all duration-100" style="width: 0%;"></div>
+</div>
+
+<div id="ui-layer" class="absolute inset-0 p-2 md:p-4 flex flex-col justify-between hidden pointer-events-none z-10 h-full">
+    <div class="flex justify-between items-start w-full">
+        <!-- 상단 중앙: 메인 온도 & 스테이지 게이지 바 -->
+        <div class="flex-1 flex justify-center pointer-events-auto mt-1 md:mt-0">
+            <!-- panel 크기 조절: w-80 -> w-72 (모바일), md:w-96 -> md:w-80 -->
+            <div id="mainHud" class="panel rounded-xl md:rounded-2xl p-1.5 md:p-3 w-[90%] sm:w-72 md:w-80 shadow-2xl text-center transform transition-all">
+                <!-- 텍스트 크기 조절 -->
+                <div class="text-gray-400 text-[9px] md:text-[10px] font-bold mb-0.5 tracking-wider uppercase flex justify-between px-1 md:px-2">
+                    <span id="phaseNameDisplay" class="text-indigo-300 truncate mr-2">Phase 1</span>
+                    <span id="levelDisplay" class="text-blue-400 font-black shrink-0">Lv. 1</span>
+                </div>
+                <div class="flex justify-center items-baseline gap-1 md:gap-2 mb-1">
+                    <!-- 온도 텍스트 크기 조절 -->
+                    <span id="tempDisplay" class="text-2xl md:text-4xl font-black text-blue-400">-20.0℃</span>
+                    <span id="stateDisplay" class="text-[10px] md:text-sm font-bold text-gray-300 shrink-0">고체 (얼음)</span>
+                </div>
+                
+                <div class="relative w-full h-2 md:h-4 bg-gray-800 rounded-full overflow-hidden border border-gray-600 shadow-inner">
+                    <div id="heatBar" class="absolute top-0 left-0 h-full bg-red-600 transition-all duration-100" style="width: 0%;"></div>
+                    <div id="bossBar" class="absolute top-0 left-0 h-full bg-purple-600 transition-all duration-100 hidden" style="width: 100%;"></div>
+                    <div id="phaseBarOverlay" class="absolute inset-0 bg-white opacity-20 animate-pulse hidden"></div>
+                </div>
+                <div id="barLabel" class="text-center text-[8px] md:text-[10px] mt-1 text-gray-400 font-semibold truncate">적을 물리치고 열에너지를 흡수하세요!</div>
+            </div>
+        </div>
+
+        <!-- 상단 우측: 실시간 분자 분석기 (모바일에서는 공간 확보를 위해 숨김) -->
+        <div id="particleInfo" class="panel rounded-xl p-4 w-64 hidden lg:block text-sm shadow-lg pointer-events-auto ml-4">
+            <h3 class="font-bold text-yellow-400 mb-2 border-b border-gray-600 pb-1 flex items-center gap-1">
+                <span>💡 실시간 입자 분석기</span>
+            </h3>
+            <ul class="space-y-1.5 text-gray-300">
+                <li><span class="text-gray-400">입자 배열:</span> <span id="info-arrange" class="font-bold">매우 규칙적</span></li>
+                <li><span class="text-gray-400">입자 거리:</span> <span id="info-dist" class="font-bold">매우 가깝다</span></li>
+                <li><span class="text-gray-400">입자 운동:</span> <span id="info-motion" class="font-bold text-blue-400">제자리 진동</span></li>
+            </ul>
+        </div>
+    </div>
+
+    <!-- 좌측 하단 미니맵 오버레이 -->
+    <div class="mt-auto pointer-events-auto self-start pb-2 md:pb-0">
+        <div class="panel rounded-lg md:rounded-xl p-1 md:p-1.5 shadow-2xl border border-gray-600 bg-opacity-70 backdrop-blur-md">
+            <canvas id="minimapCanvas" width="140" height="140" class="w-16 h-16 md:w-[140px] md:h-[140px] rounded-md md:rounded-lg border border-gray-700 bg-gray-900"></canvas>
+            <div class="text-center text-[8px] md:text-[10px] text-gray-400 mt-0.5 md:mt-1 font-bold tracking-widest hidden md:block">MINIMAP</div>
+        </div>
+    </div>
+</div>
+
+<!-- 우측 하단 가상 조이스틱 영역 -->
+<div id="joystick-zone">
+    <div id="joystick-knob"></div>
+</div>
+
+<!-- 시작 화면 -->
+<div id="startScreen" class="absolute inset-0 flex flex-col items-center justify-center bg-gray-900 bg-opacity-95 z-50 p-4">
+    <h1 class="text-4xl md:text-6xl font-black mb-2 md:mb-4 text-center text-transparent bg-clip-text bg-gradient-to-r from-blue-400 via-purple-500 to-red-500">
+        열혈 수분자 생존기
+    </h1>
+    <h2 class="text-sm md:text-xl text-gray-300 mb-8 font-bold tracking-widest text-center">학교 체육관의 난투극</h2>
+    <button id="preStartBtn" class="px-8 md:px-12 py-3 md:py-4 bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 text-white font-bold rounded-full text-xl md:text-2xl shadow-[0_0_20px_rgba(124,58,237,0.5)] transition-all transform hover:scale-105 active:scale-95">
+        BGM 켜고 입장하기 🎵
+    </button>
+</div>
+
+<!-- 초기 무기 선택 화면 -->
+<div id="initialWeaponScreen" class="absolute inset-0 flex flex-col items-center justify-center bg-gray-900 bg-opacity-95 z-40 hidden p-2">
+    <h2 class="text-2xl md:text-4xl font-extrabold text-yellow-400 mb-1 md:mb-2 text-center">초기 무기 선택</h2>
+    <p class="text-gray-300 mb-4 md:mb-8 font-bold text-xs md:text-lg text-center">생존을 위한 첫 번째 공격 방식을 선택하세요.</p>
+    <div id="initialChoicesContainer" class="grid grid-cols-1 md:grid-cols-3 gap-3 md:gap-6 max-w-4xl w-full md:w-11/12 px-2 overflow-y-auto max-h-[70vh] md:max-h-full pb-4"></div>
+</div>
+
+<!-- 무기/능력치 선택 팝업 (레벨업) -->
+<div id="levelupScreen" class="absolute inset-0 flex flex-col items-center justify-center bg-gray-900 bg-opacity-90 z-40 hidden p-2">
+    <div class="panel rounded-xl md:rounded-2xl p-4 md:p-6 max-w-3xl w-full md:w-11/12 text-center animate-fade-in shadow-2xl flex flex-col max-h-[90vh]">
+        <h2 class="text-2xl md:text-4xl font-extrabold text-blue-400 mb-1 md:mb-2">⚡ LEVEL UP ⚡</h2>
+        <div id="eduTip" class="bg-indigo-900 bg-opacity-50 border border-indigo-500 rounded-lg p-2 md:p-3 text-xs md:text-sm text-indigo-200 mb-3 md:mb-6 text-left hidden overflow-y-auto max-h-24 md:max-h-none shrink-0"></div>
+        <p class="text-gray-300 mb-2 md:mb-4 font-bold text-sm md:text-lg">새로운 능력을 획득하거나 강화하세요</p>
+        <div id="choicesContainer" class="grid grid-cols-1 md:grid-cols-3 gap-2 md:gap-4 mb-1 overflow-y-auto flex-1 pb-2"></div>
+    </div>
+</div>
+
+<!-- 결과 화면 -->
+<div id="endScreen" class="absolute inset-0 flex flex-col items-center justify-center bg-gray-900 bg-opacity-95 z-50 hidden p-4">
+    <h1 id="endTitle" class="text-4xl md:text-5xl font-black mb-2 md:mb-4 text-center">결과</h1>
+    <div class="panel max-w-2xl w-full md:w-11/12 p-4 md:p-6 rounded-xl md:rounded-2xl shadow-2xl border border-gray-700 bg-slate-900/90 text-left overflow-y-auto max-h-[50vh]">
+        <p id="endDesc" class="text-sm md:text-lg text-gray-200 leading-relaxed"></p>
+    </div>
+    <button id="restartBtn" class="mt-6 md:mt-8 px-6 md:px-8 py-3 bg-gradient-to-r from-green-600 to-emerald-600 hover:from-green-500 hover:to-emerald-500 text-white font-bold rounded-full text-lg md:text-xl transition-all shadow-[0_0_15px_rgba(16,185,129,0.4)]">
+        다시 플레이
+    </button>
+</div>
+
+<script>
+    const canvas = document.getElementById('gameCanvas');
+    const ctx = canvas.getContext('2d');
+    const minimapCanvas = document.getElementById('minimapCanvas');
+    const mctx = minimapCanvas.getContext('2d');
+    
+    const ui = {
+        layer: document.getElementById('ui-layer'),
+        start: document.getElementById('startScreen'),
+        initWeapon: document.getElementById('initialWeaponScreen'),
+        initChoices: document.getElementById('initialChoicesContainer'),
+        levelUp: document.getElementById('levelupScreen'),
+        choices: document.getElementById('choicesContainer'),
+        end: document.getElementById('endScreen'),
+        xpBarContainer: document.getElementById('xpBarContainer'),
+        xpBar: document.getElementById('xpBar'),
+        heatBar: document.getElementById('heatBar'),
+        bossBar: document.getElementById('bossBar'),
+        phaseOverlay: document.getElementById('phaseBarOverlay'),
+        temp: document.getElementById('tempDisplay'),
+        state: document.getElementById('stateDisplay'),
+        level: document.getElementById('levelDisplay'),
+        phaseName: document.getElementById('phaseNameDisplay'),
+        barLabel: document.getElementById('barLabel'),
+        mainHud: document.getElementById('mainHud'),
+        eduTip: document.getElementById('eduTip'),
+        infoArrange: document.getElementById('info-arrange'),
+        infoDist: document.getElementById('info-dist'),
+        infoMotion: document.getElementById('info-motion'),
+        joystickZone: document.getElementById('joystick-zone')
+    };
+
+    function resize() {
+        canvas.width = window.innerWidth;
+        canvas.height = window.innerHeight;
+    }
+    window.addEventListener('resize', resize);
+    resize();
+
+    const WORLD_W = 1800;
+    const WORLD_H = 1800;
+
+    let gameState = 'menu';
+    let lastTime = 0;
+    let camera = { x: 0, y: 0 };
+    let mouse = { x: WORLD_W/2, y: WORLD_H/2 };
+    
+    // 조이스틱 입력값 (-1.0 ~ 1.0)
+    let joystickInput = { x: 0, y: 0 };
+    let useJoystick = false;
+    
+    let audioCtx = null;
+    let seqTimer = null;
+    let lastHitSoundTime = 0;
+
+    // --- 조이스틱 로직 시작 ---
+    const joystickZone = document.getElementById('joystick-zone');
+    const joystickKnob = document.getElementById('joystick-knob');
+    let joystickActive = false;
+    let joystickCenter = { x: 0, y: 0 };
+    let maxJoystickDist = 40; // 손잡이가 움직일 수 있는 최대 반경
+
+    joystickZone.addEventListener('touchstart', handleJoystickStart, {passive: false});
+    joystickZone.addEventListener('touchmove', handleJoystickMove, {passive: false});
+    joystickZone.addEventListener('touchend', handleJoystickEnd, {passive: false});
+    joystickZone.addEventListener('touchcancel', handleJoystickEnd, {passive: false});
+
+    function handleJoystickStart(e) {
+        e.preventDefault();
+        useJoystick = true;
+        joystickActive = true;
+        const rect = joystickZone.getBoundingClientRect();
+        // 조이스틱 배경의 중심 좌표 계산
+        joystickCenter.x = rect.left + rect.width / 2;
+        joystickCenter.y = rect.top + rect.height / 2;
+        updateJoystick(e.touches[0].clientX, e.touches[0].clientY);
+    }
+
+    function handleJoystickMove(e) {
+        e.preventDefault();
+        if (!joystickActive) return;
+        updateJoystick(e.touches[0].clientX, e.touches[0].clientY);
+    }
+
+    function handleJoystickEnd(e) {
+        e.preventDefault();
+        joystickActive = false;
+        joystickInput.x = 0;
+        joystickInput.y = 0;
+        joystickKnob.style.transform = `translate(-50%, -50%)`;
+    }
+
+    function updateJoystick(clientX, clientY) {
+        let dx = clientX - joystickCenter.x;
+        let dy = clientY - joystickCenter.y;
+        let dist = Math.hypot(dx, dy);
+        
+        // 정규화된 입력값 (-1.0 ~ 1.0) 계산
+        if (dist > maxJoystickDist) {
+            joystickInput.x = dx / dist;
+            joystickInput.y = dy / dist;
+            // 손잡이 시각적 제한
+            dx = joystickInput.x * maxJoystickDist;
+            dy = joystickInput.y * maxJoystickDist;
+        } else {
+            joystickInput.x = dx / maxJoystickDist;
+            joystickInput.y = dy / maxJoystickDist;
+        }
+        
+        // CSS transform은 기준점이 중앙(-50%, -50%)이므로 이동량만큼 추가
+        joystickKnob.style.transform = `translate(calc(-50% + ${dx}px), calc(-50% + ${dy}px))`;
+    }
+    // --- 조이스틱 로직 끝 ---
+
+    function playHitSound() {
+        if (!audioCtx) return;
+        if (audioCtx.state === 'suspended') audioCtx.resume();
+        const now = audioCtx.currentTime;
+        
+        if (now - lastHitSoundTime < 0.08) return;
+        lastHitSoundTime = now;
+
+        const osc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        
+        osc.type = 'square'; 
+        osc.frequency.setValueAtTime(250, now);
+        osc.frequency.exponentialRampToValueAtTime(30, now + 0.1);
+        
+        gain.gain.setValueAtTime(0.12, now); 
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.1);
+        
+        osc.connect(gain);
+        gain.connect(audioCtx.destination);
+        
+        osc.start(now);
+        osc.stop(now + 0.1);
+    }
+
+    function startProceduralBGM() {
+        if (audioCtx) return;
+        audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        let tempo = 132; let stepTime = 60 / tempo / 2; let nextNoteTime = audioCtx.currentTime; let step = 0;
+        const chords = [[293.66, 349.23, 440.00, 146.83], [233.08, 293.66, 349.23, 116.54], [261.63, 329.63, 392.00, 130.81], [220.00, 277.18, 329.63, 110.00]];
+
+        function playStep(time, currentStep) {
+            if (gameState !== 'playing' && gameState !== 'initial_weapon' && gameState !== 'levelup') return;
+            let chordIdx = Math.floor(currentStep / 8) % 4; let noteInChord = currentStep % 8; let currentChord = chords[chordIdx];
+            
+            let bassOsc = audioCtx.createOscillator(); let bassGain = audioCtx.createGain(); let bassFilter = audioCtx.createBiquadFilter();
+            bassOsc.type = 'sawtooth'; let bassFreq = currentChord[3]; if (noteInChord % 2 === 1) bassFreq *= 2; 
+            bassOsc.frequency.setValueAtTime(bassFreq, time); bassGain.gain.setValueAtTime(0.09, time); bassGain.gain.exponentialRampToValueAtTime(0.01, time + stepTime - 0.02);
+            bassFilter.type = 'lowpass'; bassFilter.frequency.setValueAtTime(650, time);
+            bassOsc.connect(bassFilter); bassFilter.connect(bassGain); bassGain.connect(audioCtx.destination);
+            bassOsc.start(time); bassOsc.stop(time + stepTime);
+
+            let arpPattern = [0, 1, 2, 1, 3, 2, 1, 2]; let melNote = currentChord[arpPattern[noteInChord]];
+            let melOsc = audioCtx.createOscillator(); let melGain = audioCtx.createGain();
+            melOsc.type = 'triangle'; melOsc.frequency.setValueAtTime(melNote * 2, time); 
+            melGain.gain.setValueAtTime(0.04, time); melGain.gain.exponentialRampToValueAtTime(0.002, time + stepTime - 0.01);
+            melOsc.connect(melGain); melGain.connect(audioCtx.destination);
+            melOsc.start(time); melOsc.stop(time + stepTime);
+
+            if (noteInChord % 2 === 0) {
+                let drumOsc = audioCtx.createOscillator(); let drumGain = audioCtx.createGain();
+                drumOsc.type = 'triangle'; drumOsc.frequency.setValueAtTime(noteInChord % 4 === 2 ? 160 : 70, time); 
+                drumGain.gain.setValueAtTime(noteInChord % 4 === 2 ? 0.06 : 0.09, time); drumGain.gain.exponentialRampToValueAtTime(0.001, time + 0.06);
+                drumOsc.connect(drumGain); drumGain.connect(audioCtx.destination);
+                drumOsc.start(time); drumOsc.stop(time + 0.07);
+            }
+        }
+
+        function scheduler() {
+            while (nextNoteTime < audioCtx.currentTime + 0.1) { playStep(nextNoteTime, step); nextNoteTime += stepTime; step = (step + 1) % 32; }
+            seqTimer = setTimeout(scheduler, 25);
+        }
+        scheduler();
+    }
+
+    const obstacles = [
+        { x: 1100, y: 250, w: 90, h: 60, color: '#b45309' }, { x: 1250, y: 250, w: 90, h: 60, color: '#b45309' }, { x: 1400, y: 250, w: 90, h: 60, color: '#b45309' },
+        { x: 1100, y: 400, w: 90, h: 60, color: '#b45309' }, { x: 1250, y: 400, w: 90, h: 60, color: '#b45309' }, { x: 1400, y: 400, w: 90, h: 60, color: '#b45309' },
+        { x: 1100, y: 550, w: 90, h: 60, color: '#b45309' }, { x: 1250, y: 550, w: 90, h: 60, color: '#b45309' }, { x: 1400, y: 550, w: 90, h: 60, color: '#b45309' },
+        { x: 250, y: 1150, w: 140, h: 100, color: '#047857' }, { x: 440, y: 1150, w: 80, h: 110, color: '#78350f' },
+        { x: 250, y: 1350, w: 70, h: 150, color: '#475569' }, { x: 370, y: 1400, w: 130, h: 80, color: '#1e3a8a' },
+        { x: 650, y: 620, w: 180, h: 35, color: '#a16207' }, { x: 970, y: 620, w: 180, h: 35, color: '#a16207' },
+        { x: 650, y: 1120, w: 180, h: 35, color: '#a16207' }, { x: 970, y: 1120, w: 180, h: 35, color: '#a16207' }
+    ];
+
+    const STATE_INFO = {
+        'solid': { name: '고체 (얼음)', arrange: '매우 규칙적', dist: '매우 가깝다', motion: '제자리 진동 (매우 둔함)', color: 'text-blue-400' },
+        'melting': { name: '고체+액체 (융해 중)', arrange: '규칙성 깨짐', dist: '조금씩 멀어짐', motion: '흔들림이 증가함', color: 'text-yellow-400' },
+        'liquid': { name: '액체 (물)', arrange: '불규칙적', dist: '비교적 가깝다', motion: '비교적 활발하다', color: 'text-cyan-300' },
+        'boiling': { name: '액체+기체 (기화 중)', arrange: '매우 불규칙적', dist: '급격히 멀어짐', motion: '탈출을 위해 매우 격렬해짐', color: 'text-orange-400' },
+        'gas': { name: '기체 (수증기)', arrange: '매우 불규칙적', dist: '매우 멀다', motion: '자유로운 직선 운동 (매우 활발)', color: 'text-red-400' }
+    };
+
+    const PHASES = [
+        { type: 'heat', state: 'solid', name: 'Phase 1: 고체 가열 구간', startTemp: -20, endTemp: 0, goalHeat: 130, spawnRate: 1.6, maxEnemies: 55 },
+        { type: 'boss', state: 'solid', name: 'Phase 2: 보스전', temp: 0, bossHp: 280, bossColor: '#3b82f6', bossType: 'frost', spawnRate: 1.4, maxEnemies: 60 }, 
+        { type: 'phase', state: 'melting', name: 'Phase 3: 융해 구간 (고체→액체)', temp: 0, goalHeat: 220, spawnRate: 1.1, maxEnemies: 90 },
+        { type: 'heat', state: 'liquid', name: 'Phase 4: 액체 가열 구간', startTemp: 0, endTemp: 100, goalHeat: 350, spawnRate: 0.9, maxEnemies: 115 },
+        { type: 'boss', state: 'liquid', name: 'Phase 5: 보스전', temp: 100, bossHp: 1100, bossColor: '#ef4444', bossType: 'flame', spawnRate: 0.7, maxEnemies: 150 },
+        { type: 'phase', state: 'boiling', name: 'Phase 6: 기화 구간 (액체→기체)', temp: 100, goalHeat: 400, spawnRate: 0.5, maxEnemies: 180 },
+        { type: 'heat', state: 'gas', name: 'Phase 7: 수증기 가열 (130℃ 목표)', startTemp: 100, endTemp: 130, goalHeat: 450, spawnRate: 0.35, maxEnemies: 230 }
+    ];
+
+    const player = {
+        x: WORLD_W / 2, y: WORLD_H / 2, baseSpeed: 180, hp: 100, maxHp: 100, level: 1, xp: 0, maxXp: 15, phaseIdx: 0, currentHeat: 0, temp: -20, state: 'solid',
+        weapons: { 
+            hasWave: false, waveRange: 0, waveCooldown: 1.6, 
+            orbiterCount: 0, 
+            laserLevel: 0, laserCount: 0, laserWidthBonus: 0,
+            hasLightning: false, lightningLevel: 0, lightningCooldown: 1.5, lightningDamage: 18.0, lightningBounces: 3, 
+            magnet: 50, speedBonus: 1.0, damage: 1.0 
+        },
+        timers: { wave: 0, laser: 0, trail: 0 }, particles: []
+    };
+
+    let enemies = []; let energies = []; let attacks = []; let lasers = []; let lightnings = []; let enemyProjectiles = []; let fx = [];
+    let bossEntity = null; let spawnTimer = 0; let orbiterAngle = 0;
+
+    // 데스크탑 마우스 이동 (조이스틱을 안 쓸 때)
+    window.addEventListener('mousemove', e => { 
+        if(!useJoystick) {
+            mouse.x = e.clientX + camera.x; 
+            mouse.y = e.clientY + camera.y; 
+        }
+    });
+
+    document.getElementById('preStartBtn').addEventListener('click', () => {
+        startProceduralBGM(); ui.start.classList.add('hidden'); ui.initWeapon.classList.remove('hidden'); gameState = 'initial_weapon'; showInitialWeapons();
+    });
+    document.getElementById('restartBtn').addEventListener('click', () => location.reload());
+
+    const WEAPON_DB = [
+        { id: 'wave', type: 'base', name: '진동파 방출', desc: '주변에 팽창하여 적을 밀어내는 파동을 발사합니다.', icon: '🔊' },
+        { id: 'waveCooldown', type: 'upgrade', req: 'wave', name: '진동파 속도 증가', desc: '진동파 방출 쿨타임이 대폭 줄어듭니다.', icon: '⏱️' },
+        { id: 'waveRange', type: 'upgrade', req: 'wave', name: '진동파 범위 확장', desc: '진동파의 도달 반경 및 피해 범위가 넓어집니다.', icon: '🌊' },
+        { id: 'laser', type: 'base', name: '열선 레이저', desc: '적을 관통하여 큰 피해를 입히는 빔을 발사합니다.', icon: '⚡' },
+        { id: 'laserCount', type: 'upgrade', req: 'laser', name: '레이저 개수 증가', desc: '동시에 분산 사격되는 레이저 개수가 추가됩니다.', icon: '🔱' },
+        { id: 'laserWidth', type: 'upgrade', req: 'laser', name: '레이저 굵기 강화', desc: '레이저 빔의 굵기와 전체 피해량이 강화됩니다.', icon: '☄️' },
+        { id: 'orbiter', type: 'base', name: '공전 입자 방패', desc: '주변을 회전하며 부딪히는 적을 연소시킵니다.', icon: '🪐' },
+        { id: 'orbiterCount', type: 'upgrade', req: 'orbiter', name: '공전 입자 추가', desc: '보호 회전하는 입자가 1개 추가됩니다.', icon: '🌀' },
+        { id: 'lightning', type: 'base', name: '연쇄 방전 (전류)', desc: '적들에게 차례로 전이되는 강력한 전류를 방출합니다.', icon: '🌩️' },
+        { id: 'lightningCount', type: 'upgrade', req: 'lightning', name: '방전 연쇄 증가', desc: '연쇄 횟수(+2) 증가 및 과부하 피해량이 상승합니다.', icon: '🔗' },
+        { id: 'lightningDamage', type: 'upgrade', req: 'lightning', name: '고전압 증폭', desc: '방전 피해량이 대폭 증가하고 연쇄 횟수도 늘어납니다.', icon: '⚡' },
+        { id: 'magnet', type: 'passive', name: '강력한 인력', desc: '열에너지 구슬을 당겨오는 자력이 증가합니다.', icon: '🧲' },
+        { id: 'speed', type: 'passive', name: '분자 운동 에너지', desc: '본체 분자의 이동 속도가 상승합니다.', icon: '🏃' },
+        { id: 'damage', type: 'passive', name: '열전도율 (피해량)', desc: '모든 무기 공격력이 크게 증가합니다.', icon: '💥' }
+    ];
+
+    function showInitialWeapons() {
+        ui.initChoices.innerHTML = ''; const bases = WEAPON_DB.filter(w => w.type === 'base').sort(() => 0.5 - Math.random()).slice(0, 3);
+        bases.forEach(w => {
+            const card = document.createElement('div');
+            // 모바일에서는 가로형(flex-row), 데스크탑에서는 세로형(flex-col) 
+            card.className = "bg-gray-800 hover:bg-indigo-900 border border-gray-600 rounded-xl md:rounded-2xl p-3 md:p-6 flex flex-row md:flex-col items-center text-left md:text-center cursor-pointer transition-all transform hover:-translate-y-1 md:hover:-translate-y-2 gap-3 md:gap-0 w-full";
+            card.innerHTML = `
+                <div class="text-4xl md:text-6xl md:mb-4 flex-shrink-0">${w.icon}</div>
+                <div class="flex-1">
+                    <h4 class="font-extrabold text-base md:text-xl text-yellow-300 mb-0.5 md:mb-2">${w.name}</h4>
+                    <p class="text-xs md:text-sm text-gray-300 leading-tight">${w.desc}</p>
+                </div>`;
+            card.onclick = () => { applyUpgrade(w.id); startGame(); }; ui.initChoices.appendChild(card);
+        });
+    }
+
+    function initPlayerParticles() {
+        player.particles = []; const spacing = 12;
+        for(let r=-1; r<=1; r++) { for(let c=-1; c<=1; c++) { player.particles.push({ baseX: c*spacing, baseY: r*spacing, x: 0, y: 0, vx: 0, vy: 0, isFree: false }); } }
+    }
+
+    function triggerLevelUp() {
+        gameState = 'levelup'; ui.levelUp.classList.remove('hidden'); ui.choices.innerHTML = ''; ui.eduTip.classList.add('hidden');
+        
+        // 레벨업 시 조이스틱 비활성화 (클릭 이슈 방지)
+        if(window.innerWidth < 768) {
+            ui.joystickZone.style.display = 'none';
+            handleJoystickEnd({preventDefault:()=>{}}); // 강제 리셋
+        }
+
+        const ph = PHASES[player.phaseIdx];
+        if(ph && ph.type === 'phase') {
+            ui.eduTip.classList.remove('hidden'); ui.eduTip.innerHTML = `💡 온도가 <strong>${ph.temp}℃</strong>에서 완벽히 멈춘 이유!<br>외부에서 들어오는 모든 열에너지가 온도를 올리는 데 전혀 사용되지 않고, <strong>오직 물질의 상태 변화를 유도하는 데 집중 투자(흡수)되고 있기 때문</strong>입니다!`;
+        } else {
+            ui.eduTip.classList.remove('hidden'); ui.eduTip.innerHTML = `🔥 흡수한 열에너지가 고스란히 입자의 운동 속도를 빨라지게 하여 <strong>물질의 온도가 일직선으로 상승합니다!</strong>`;
+        }
+
+        let available = WEAPON_DB.filter(w => {
+            if (w.type === 'base') {
+                if (w.id === 'wave' && player.weapons.hasWave) return false;
+                if (w.id === 'lightning' && player.weapons.hasLightning) return false;
+                if (w.id === 'laser' && player.weapons.laserLevel > 0) return false;
+                if (w.id === 'orbiter' && player.weapons.orbiterCount > 0) return false;
+            }
+            if (w.type === 'upgrade') {
+                if (w.req === 'wave' && !player.weapons.hasWave) return false;
+                if (w.req === 'lightning' && !player.weapons.hasLightning) return false;
+                if (w.req === 'laser' && player.weapons.laserLevel === 0) return false;
+                if (w.req === 'orbiter' && player.weapons.orbiterCount === 0) return false;
+            }
+            return true;
+        });
+
+        const shuffled = [...available].sort(() => 0.5 - Math.random()).slice(0, 3);
+        shuffled.forEach(w => {
+            const card = document.createElement('div');
+            // 모바일에서는 가로형(flex-row), 데스크탑에서는 세로형(flex-col)
+            card.className = "bg-gray-800 hover:bg-gray-700 border border-gray-600 rounded-lg md:rounded-xl p-2 md:p-4 flex flex-row md:flex-col items-center text-left md:text-center cursor-pointer transition-all transform hover:scale-105 gap-3 md:gap-0 w-full";
+            card.innerHTML = `
+                <div class="text-3xl md:text-4xl md:mb-2 flex-shrink-0">${w.icon}</div>
+                <div class="flex-1">
+                    <h4 class="font-extrabold text-sm md:text-base text-yellow-300 mb-0.5 md:mb-1">${w.name}</h4>
+                    <p class="text-[10px] md:text-xs text-gray-400 leading-tight">${w.desc}</p>
+                </div>`;
+            card.onclick = () => { applyUpgrade(w.id); resumeGame(); }; ui.choices.appendChild(card);
+        });
+    }
+
+    function applyUpgrade(id) {
+        if(id === 'wave') { player.weapons.hasWave = true; player.weapons.waveRange = 1; }
+        if(id === 'waveCooldown') player.weapons.waveCooldown = Math.max(0.4, player.weapons.waveCooldown - 0.25);
+        if(id === 'waveRange') player.weapons.waveRange += 0.6;
+        if(id === 'laser') { player.weapons.laserLevel = 1; player.weapons.laserCount = 1; player.weapons.laserWidthBonus = 0; }
+        if(id === 'laserCount') { player.weapons.laserCount += 1; }
+        if(id === 'laserWidth') { player.weapons.laserLevel += 1; player.weapons.laserWidthBonus += 6; }
+        if(id === 'orbiter') { player.weapons.orbiterCount = 1; }
+        if(id === 'orbiterCount') { player.weapons.orbiterCount += 1; }
+        if(id === 'lightning') { player.weapons.hasLightning = true; player.weapons.lightningLevel = 1; player.weapons.lightningCooldown = 1.5; player.weapons.lightningDamage = 18.0; player.weapons.lightningBounces = 3; }
+        if(id === 'lightningCount') { player.weapons.lightningLevel += 1; player.weapons.lightningBounces += 2; player.weapons.lightningDamage += 8.0;  }
+        if(id === 'lightningDamage') { player.weapons.lightningDamage += 15.0; player.weapons.lightningBounces += 1;  }
+        if(id === 'magnet') player.weapons.magnet += 25;
+        if(id === 'speed') player.weapons.speedBonus += 0.15;
+        if(id === 'damage') player.weapons.damage += 0.3;
+    }
+
+    function startGame() {
+        ui.initWeapon.classList.add('hidden'); ui.layer.classList.remove('hidden'); ui.xpBarContainer.classList.remove('hidden');
+        
+        // 모바일 환경이면 조이스틱 표시
+        if(window.innerWidth < 768) {
+            ui.joystickZone.style.display = 'block';
+        }
+
+        enemies = []; energies = []; attacks = []; lasers = []; lightnings = []; enemyProjectiles = []; fx = []; bossEntity = null;
+        player.phaseIdx = 0; player.currentHeat = 0; player.temp = -20; player.state = 'solid'; player.level = 1; player.xp = 0; player.maxXp = 15;
+        initPlayerParticles();
+        for(let i=0; i<25; i++) energies.push({ x: Math.random()*WORLD_W, y: Math.random()*WORLD_H, val: 1 });
+        gameState = 'playing'; lastTime = performance.now(); updateUI(); requestAnimationFrame(gameLoop);
+    }
+
+    function resumeGame() { 
+        ui.levelUp.classList.add('hidden'); 
+        if(window.innerWidth < 768) ui.joystickZone.style.display = 'block';
+        gameState = 'playing'; lastTime = performance.now(); requestAnimationFrame(gameLoop); 
+    }
+
+    function showDifficultyNotice(msg, color, subtitle) {
+        const notice = document.createElement('div');
+        notice.className = "absolute top-1/3 left-1/2 transform -translate-x-1/2 -translate-y-1/2 panel rounded-xl p-4 text-xl md:text-2xl font-black text-center z-30 pointer-events-none animate-bounce border-2 w-[90%] md:w-auto";
+        notice.style.color = color; notice.style.borderColor = color;
+        notice.innerHTML = `⚠️ ${msg} ⚠️<br><span class="text-xs md:text-sm text-gray-300 font-normal mt-1 block leading-tight">${subtitle}</span>`;
+        document.body.appendChild(notice);
+        setTimeout(() => { notice.style.transition = "opacity 1s, transform 1s"; notice.style.opacity = 0; notice.style.transform = "translate(-50%, -80%)"; setTimeout(() => notice.remove(), 1000); }, 3000);
+    }
+
+    function collectEnergy(val) {
+        player.xp += val;
+        if (player.xp >= player.maxXp) { player.xp -= player.maxXp; player.level++; player.maxXp = Math.floor(player.maxXp * 1.3); triggerLevelUp(); }
+        let phase = PHASES[player.phaseIdx]; if (!phase || phase.type === 'boss') return;
+
+        player.currentHeat += val; let progressRatio = Math.min(1, player.currentHeat / phase.goalHeat);
+
+        if (phase.type === 'heat') { player.temp = phase.startTemp + (phase.endTemp - phase.startTemp) * progressRatio; player.state = phase.state; } 
+        else if (phase.type === 'phase') { player.temp = phase.temp; player.state = phase.state; }
+
+        if (player.currentHeat >= phase.goalHeat) {
+            player.currentHeat = 0; player.phaseIdx++; let nextPhase = PHASES[player.phaseIdx];
+            if (!nextPhase) { 
+                endGame(true); 
+            } else { 
+                if (nextPhase.state === 'gas' && player.state !== 'gas') { 
+                    showDifficultyNotice("기체 상태 변화 완료!", "#f87171", "수증기화! 속도가 활발해지며 적들의 맹공이 쏟아집니다!"); 
+                } else if (nextPhase.state === 'liquid' && player.state !== 'liquid') { 
+                    showDifficultyNotice("액체 상태 변화 완료!", "#22d3ee", "이제 적들의 체력과 속도가 정상 수치로 회복되어 밀고 들어옵니다!"); 
+                }
+                if (nextPhase.type === 'boss') spawnBoss(nextPhase); 
+            }
+        }
+        updateUI();
+    }
+
+    function spawnBoss(bossData) {
+        let bx = Math.max(150, Math.min(WORLD_W-150, camera.x + canvas.width / 2)); let by = Math.max(150, Math.min(WORLD_H-150, camera.y - 100));
+        let randomName = bossData.bossType === 'frost' ? "체육관 주임: 한겨울의 서리" : "보일러실의 붉은 눈물";
+        bossEntity = { 
+            x: bx, y: by, size: 36, hp: bossData.bossHp, maxHp: bossData.bossHp, color: bossData.bossColor, 
+            speed: bossData.bossType === 'frost' ? 45 : 85, isBoss: true, name: randomName, bossType: bossData.bossType, 
+            skillTimers: { burst: 2.0, barrage: 4.0 }, orbitalAngle: 0 
+        };
+        enemies.push(bossEntity); updateUI();
+    }
+
+    function updatePlayerParticles(dt) {
+        const time = performance.now() / 1000; let phaseRatio = player.phaseIdx > 0 && PHASES[player.phaseIdx].type === 'phase' ? player.currentHeat / PHASES[player.phaseIdx].goalHeat : 0;
+        let freeCount = 0;
+        if (player.state === 'liquid' || player.state === 'boiling' || player.state === 'gas') freeCount = 9;
+        else if (player.state === 'melting') freeCount = Math.floor(phaseRatio * 9);
+
+        player.particles.forEach((p, index) => {
+            p.isFree = index < freeCount;
+            if (!p.isFree) {
+                let shakeAmt = 1 + ((player.temp + 20) / 20) * 3; if(player.state === 'melting') shakeAmt = 6;
+                p.x = p.baseX + Math.sin(time * 24 + index) * shakeAmt; p.y = p.baseY + Math.cos(time * 28 - index) * shakeAmt;
+            } else {
+                let centerPull = player.state === 'gas' ? 0.4 : 2.5; 
+                p.vx += (0 - p.x) * centerPull * dt * 60; p.vy += (0 - p.y) * centerPull * dt * 60;
+                let repulseRange = player.state === 'gas' ? 45 : 25;
+                player.particles.forEach(other => {
+                    if(p !== other) { let dx = p.x - other.x; let dy = p.y - other.y; let d = Math.hypot(dx, dy); if(d < repulseRange && d > 0) { p.vx += (dx / d) * 30 * dt * 60; p.vy += (dy / d) * 30 * dt * 60; } }
+                });
+                p.vx *= 0.85; p.vy *= 0.85;
+                if (player.state === 'gas') { p.vx += (Math.random() - 0.5) * 50; p.vy += (Math.random() - 0.5) * 50; } 
+                else if (player.state === 'boiling') { p.vx += (Math.random() - 0.5) * 20; p.vy += (Math.random() - 0.5) * 20; }
+                p.x += p.vx * dt; p.y += p.vy * dt;
+            }
+        });
+    }
+
+    function updateGame(dt) {
+        let stateSpdMulti = player.state === 'melting' ? 0.8 : (player.state === 'liquid' ? 1.15 : (player.state === 'boiling' ? 0.85 : (player.state === 'gas' ? 1.3 : 1.0)));
+        let finalSpeed = player.baseSpeed * player.weapons.speedBonus * stateSpdMulti;
+        
+        // 이동 로직 분기: 조이스틱 vs 마우스
+        if(useJoystick && joystickActive) {
+            player.x += joystickInput.x * finalSpeed * dt;
+            player.y += joystickInput.y * finalSpeed * dt;
+        } else {
+            const dx = mouse.x - player.x, dy = mouse.y - player.y; 
+            const dist = Math.hypot(dx, dy);
+            if (dist > 5) { 
+                player.x += (dx / dist) * finalSpeed * dt; 
+                player.y += (dy / dist) * finalSpeed * dt; 
+            }
+        }
+
+        obstacles.forEach(obs => {
+            let pRadius = 14;
+            if (player.x + pRadius > obs.x && player.x - pRadius < obs.x + obs.w && player.y + pRadius > obs.y && player.y - pRadius < obs.y + obs.h) {
+                let overlapLeft = (player.x + pRadius) - obs.x; let overlapRight = (obs.x + obs.w) - (player.x - pRadius);
+                let overlapTop = (player.y + pRadius) - obs.y; let overlapBottom = (obs.y + obs.h) - (player.y - pRadius);
+                let minOverlap = Math.min(overlapLeft, overlapRight, overlapTop, overlapBottom);
+                if (minOverlap === overlapLeft) player.x -= overlapLeft; else if (minOverlap === overlapRight) player.x += overlapRight; else if (minOverlap === overlapTop) player.y -= overlapTop; else if (minOverlap === overlapBottom) player.y += overlapBottom;
+            }
+        });
+
+        player.x = Math.max(20, Math.min(WORLD_W - 20, player.x)); player.y = Math.max(20, Math.min(WORLD_H - 20, player.y));
+        camera.x = player.x - canvas.width / 2; camera.y = player.y - canvas.height / 2; updatePlayerParticles(dt);
+
+        if (player.weapons.hasLightning) {
+            player.timers.trail += dt; let lightningCd = Math.max(0.4, player.weapons.lightningCooldown - (player.weapons.lightningLevel * 0.1));
+            if (player.timers.trail >= lightningCd) {
+                player.timers.trail = 0; let closest = null; let minDist = 350; 
+                enemies.forEach(e => { let d = Math.hypot(player.x - e.x, player.y - e.y); if (d < minDist) { minDist = d; closest = e; } });
+                if (closest) {
+                    let chain = [{x: player.x, y: player.y}]; let currentTarget = closest; let hitEnemies = new Set();
+                    let bounces = player.weapons.lightningBounces; let bounceRange = 160 + (player.weapons.lightningLevel * 25); let dmg = player.weapons.lightningDamage * player.weapons.damage;
+                    while (currentTarget && bounces > 0) {
+                        hitEnemies.add(currentTarget); chain.push({x: currentTarget.x, y: currentTarget.y});
+                        let edx = currentTarget.x - player.x, edy = currentTarget.y - player.y; let edist = Math.hypot(edx, edy);
+                        if(edist > 0) { currentTarget.x += (edx/edist) * 12; currentTarget.y += (edy/edist) * 12; }
+                        hitEnemy(currentTarget, dmg); for(let k=0; k<2; k++) hitFx(currentTarget.x + (Math.random()-0.5)*15, currentTarget.y + (Math.random()-0.5)*15, '#fef08a');
+                        bounces--;
+                        let nextTarget = null; let nextMinDist = bounceRange;
+                        enemies.forEach(e => { if (!hitEnemies.has(e)) { let d = Math.hypot(currentTarget.x - e.x, currentTarget.y - e.y); if (d < nextMinDist) { nextMinDist = d; nextTarget = e; } } });
+                        currentTarget = nextTarget;
+                    }
+                    lightnings.push({ points: chain, life: 0.25 }); 
+                }
+            }
+        }
+        for(let i=lightnings.length-1; i >= 0; i--) { lightnings[i].life -= dt; if(lightnings[i].life <= 0) lightnings.splice(i,1); }
+
+        if (player.weapons.hasWave) { player.timers.wave += dt; if (player.timers.wave >= player.weapons.waveCooldown) { player.timers.wave = 0; attacks.push({ x: player.x, y: player.y, r: 10, maxR: player.weapons.waveRange * 70 + 45, life: 0.4 }); } }
+        for (let i = attacks.length - 1; i >= 0; i--) { let a = attacks[i]; a.r += (a.maxR / 0.4) * dt; a.life -= dt; if(a.life <= 0) attacks.splice(i, 1); }
+
+        orbiterAngle += dt * 6.5; let orbRadius = 55; let orbs = [];
+        for(let o=0; o<player.weapons.orbiterCount; o++) { let angle = orbiterAngle + (o * (Math.PI * 2 / player.weapons.orbiterCount)); orbs.push({ x: player.x + Math.cos(angle)*orbRadius, y: player.y + Math.sin(angle)*orbRadius }); }
+
+        if (player.weapons.laserLevel > 0 && enemies.length > 0) {
+            player.timers.laser += dt;
+            if (player.timers.laser >= 1.5) {
+                player.timers.laser = 0;
+                let target = bossEntity || enemies.reduce((closest, e) => { return Math.hypot(player.x - e.x, player.y - e.y) < Math.hypot(player.x - closest.x, player.y - closest.y) ? e : closest; }, enemies[0]);
+
+                let baseAngle = Math.atan2(target.y - player.y, target.x - player.x);
+                let count = player.weapons.laserCount || 1;
+
+                for (let i = 0; i < count; i++) {
+                    let angle = baseAngle + (i * (Math.PI * 2 / count));
+                    let l_dx = Math.cos(angle), l_dy = Math.sin(angle), length = 900;
+                    let ex = player.x + l_dx * length, ey = player.y + l_dy * length;
+                    let laserWidth = 8 + player.weapons.laserLevel * 4 + (player.weapons.laserWidthBonus || 0);
+                    
+                    lasers.push({ sx: player.x, sy: player.y, ex: ex, ey: ey, life: 0.3, width: laserWidth });
+                    
+                    enemies.forEach(e => {
+                        let vx = e.x - player.x, vy = e.y - player.y; 
+                        let proj = vx * l_dx + vy * l_dy;
+                        if (proj > 0 && proj < length) { 
+                            let perpSq = (vx * vx + vy * vy) - (proj * proj); 
+                            if (perpSq < Math.pow(laserWidth + e.size, 2)) {
+                                hitEnemy(e, 55.0 * player.weapons.laserLevel * player.weapons.damage); 
+                            }
+                        }
+                    });
+                }
+            }
+        }
+        for(let i=lasers.length-1; i>=0; i--) { lasers[i].life -= dt; if(lasers[i].life <= 0) lasers.splice(i, 1); }
+
+        spawnTimer += dt; let phase = PHASES[player.phaseIdx]; if (!phase) return;
+        if (spawnTimer >= phase.spawnRate && (!phase || phase.type !== 'boss' || bossEntity)) {
+            spawnTimer = 0;
+            if (enemies.length < phase.maxEnemies) {
+                let spawnCount = phase.type === 'boss' ? 2 : 5 + Math.floor(player.level / 2.0);
+                let hpMultiplier = Math.min(3.0, 1.0 + (player.level - 1) * 0.03);
+                let stateHpMultiplier = 1.0; let stateSpdMultiplier = 1.0;
+                if (player.state === 'solid' || player.state === 'melting') { stateHpMultiplier = 0.05; stateSpdMultiplier = 0.70; } 
+                else if (player.state === 'liquid' || player.state === 'boiling') { stateHpMultiplier = 1.0; stateSpdMultiplier = 1.0; } 
+                else if (player.state === 'gas') { stateHpMultiplier = 2.6; stateSpdMultiplier = 1.35; }
+
+                for(let i=0; i<spawnCount; i++) {
+                    let angle = Math.random() * Math.PI * 2, r = canvas.width/2 + 60; let ex = player.x + Math.cos(angle) * r, ey = player.y + Math.sin(angle) * r;
+                    if(ex > 0 && ex < WORLD_W && ey > 0 && ey < WORLD_H) {
+                        let rand = Math.random(), type = 'chaser', baseHp = 4.0, speed = 55 + Math.random()*25, size = 9, color = '#38bdf8';
+                        if(rand > 0.92) { type = 'tanker'; baseHp = 14.0; speed = 25 + Math.random()*10; size = 14; color = '#cbd5e1'; } 
+                        else if(rand > 0.82) { type = 'shooter'; baseHp = 5.0; speed = 40 + Math.random()*15; size = 11; color = '#818cf8'; } 
+                        else if(rand > 0.58) { type = 'fast'; baseHp = 2.5; speed = 90 + Math.random()*15; size = 7; color = '#22d3ee'; }
+                        let finalHp = baseHp * hpMultiplier * stateHpMultiplier; let finalSpeed = speed * stateSpdMultiplier;
+                        enemies.push({ x: ex, y: ey, size: size, hp: finalHp, maxHp: finalHp, speed: finalSpeed, isBoss: false, type: type, fireTimer: 1.5 + Math.random(), color: color });
+                    }
+                }
+            }
+        }
+
+        for (let i = enemies.length - 1; i >= 0; i--) {
+            let e = enemies[i], edx = player.x - e.x, edy = player.y - e.y, dist = Math.hypot(edx, edy);
+            if(e.type === 'shooter' && !e.isBoss) {
+                if(dist > 250) { e.x += (edx / dist) * e.speed * dt; e.y += (edy / dist) * e.speed * dt; } 
+                else if(dist < 150) { e.x -= (edx / dist) * e.speed * 0.5 * dt; e.y -= (edy / dist) * e.speed * 0.5 * dt; }
+                e.fireTimer -= dt; if(e.fireTimer <= 0) { e.fireTimer = 2.2 + Math.random(); enemyProjectiles.push({ x: e.x, y: e.y, vx: (edx/dist)*150, vy: (edy/dist)*150, life: 3.5 }); }
+            } else { e.x += (edx / dist) * e.speed * dt; e.y += (edy / dist) * e.speed * dt; }
+
+            obstacles.forEach(obs => {
+                if (e.x + e.size > obs.x && e.x - e.size < obs.x + obs.w && e.y + e.size > obs.y && e.y - e.size < obs.y + obs.h) {
+                    let oLeft = (e.x + e.size) - obs.x; let oRight = (obs.x + obs.w) - (e.x - e.size);
+                    let oTop = (e.y + e.size) - obs.y; let oBottom = (obs.y + obs.h) - (e.y - e.size);
+                    let m = Math.min(oLeft, oRight, oTop, oBottom);
+                    if (m === oLeft) e.x -= oLeft; else if (m === oRight) e.x += oRight; else if (m === oTop) e.y -= oTop; else if (m === oBottom) e.y += oBottom;
+                }
+            });
+
+            attacks.forEach(a => { if (Math.abs(Math.hypot(a.x - e.x, a.y - e.y) - a.r) < 22) { hitEnemy(e, 25.0 * player.weapons.damage * dt); e.x -= (edx / dist) * 100 * dt; e.y -= (edy / dist) * 100 * dt; } });
+            orbs.forEach(orb => { if (Math.hypot(orb.x - e.x, orb.y - e.y) < 22 + e.size) hitEnemy(e, 65.0 * player.weapons.damage * dt); });
+
+            if (dist < 18 + e.size) { player.hp -= (e.isBoss ? 20 : 5); hitFx(player.x, player.y, '#ffffff'); if(!e.isBoss) e.hp = 0; if (player.hp <= 0) endGame(false); }
+            
+            if (e.hp <= 0) {
+                if(e.isBoss) { 
+                    bossEntity = null; player.phaseIdx++; 
+                    for(let k=0; k<25; k++) energies.push({ x: e.x + (Math.random()-0.5)*120, y: e.y + (Math.random()-0.5)*120, val: 3 });
+                } else { if(Math.random() > 0.35) energies.push({ x: e.x, y: e.y, val: 1 }); }
+                hitFx(e.x, e.y, e.color); enemies.splice(i, 1);
+            }
+        }
+
+        if (bossEntity) {
+            bossEntity.orbitalAngle += dt; 
+            
+            if (bossEntity.bossType === 'frost') {
+                bossEntity.skillTimers.burst -= dt;
+                if (bossEntity.skillTimers.burst <= 0) {
+                    bossEntity.skillTimers.burst = 3.5;
+                    for (let k = 0; k < 12; k++) { 
+                        let sAngle = (k * Math.PI * 2) / 12; 
+                        enemyProjectiles.push({ x: bossEntity.x, y: bossEntity.y, vx: Math.cos(sAngle)*150, vy: Math.sin(sAngle)*150, life: 4.5, color: '#93c5fd' }); 
+                    }
+                }
+            } else if (bossEntity.bossType === 'flame') {
+                bossEntity.skillTimers.barrage -= dt;
+                if (bossEntity.skillTimers.barrage <= 0) {
+                    bossEntity.skillTimers.barrage = 0.25;
+                    let pAngle = Math.atan2(player.y - bossEntity.y, player.x - bossEntity.x);
+                    let sAngle = pAngle + (Math.random() - 0.5) * 0.4;
+                    enemyProjectiles.push({ x: bossEntity.x, y: bossEntity.y, vx: Math.cos(sAngle)*280, vy: Math.sin(sAngle)*280, life: 3.0, color: '#f87171' }); 
+                }
+                bossEntity.skillTimers.burst -= dt;
+                if (bossEntity.skillTimers.burst <= 0) {
+                    bossEntity.skillTimers.burst = 4.0;
+                    for (let k = 0; k < 8; k++) { 
+                        let sAngle = (k * Math.PI * 2) / 8; 
+                        enemyProjectiles.push({ x: bossEntity.x, y: bossEntity.y, vx: Math.cos(sAngle)*200, vy: Math.sin(sAngle)*200, life: 3.5, color: '#facc15' }); 
+                    }
+                }
+            }
+        }
+
+        for (let i = enemyProjectiles.length - 1; i >= 0; i--) {
+            let p = enemyProjectiles[i]; p.x += p.vx * dt; p.y += p.vy * dt; p.life -= dt;
+            if(Math.hypot(player.x - p.x, player.y - p.y) < 18) { player.hp -= 10; hitFx(player.x, player.y, '#93c5fd'); enemyProjectiles.splice(i, 1); if (player.hp <= 0) endGame(false); continue; }
+            if (p.life <= 0) enemyProjectiles.splice(i, 1);
+        }
+
+        for (let i = energies.length - 1; i >= 0; i--) {
+            let en = energies[i], d = Math.hypot(player.x - en.x, player.y - en.y);
+            if (d < player.weapons.magnet) { en.x += ((player.x - en.x) / d) * 360 * dt; en.y += ((player.y - en.y) / d) * 360 * dt; }
+            if (d < 25) { collectEnergy(en.val); energies.splice(i, 1); }
+        }
+
+        for (let i = fx.length - 1; i >= 0; i--) { fx[i].x += fx[i].vx * dt; fx[i].y += fx[i].vy * dt; fx[i].life -= dt; if (fx[i].life <= 0) fx.splice(i, 1); }
+        if (player.hp < player.maxHp) player.hp += dt * 2.2; 
+    }
+
+    function hitEnemy(e, dmg) { 
+        e.hp -= dmg; 
+        if(e.isBoss && ui.mainHud) updateUI(); 
+        playHitSound(); 
+    }
+
+    function hitFx(x, y, color) { for(let i=0; i<4; i++) fx.push({ x, y, vx: (Math.random()-0.5)*150, vy: (Math.random()-0.5)*150, life: 0.25, color }); }
+
+    function updateUI() {
+        ui.level.innerText = `Lv. ${player.level}`; ui.xpBar.style.width = `${(player.xp / player.maxXp) * 100}%`;
+        let phase = PHASES[player.phaseIdx]; if(!phase) return;
+        ui.phaseName.innerText = bossEntity ? `Phase ${player.phaseIdx + 1}: ${bossEntity.name}` : phase.name; ui.temp.innerText = `${player.temp.toFixed(1)}℃`;
+        if (player.temp < 0) ui.temp.className = "text-2xl md:text-4xl font-black text-blue-400"; else if (player.temp < 100) ui.temp.className = "text-2xl md:text-4xl font-black text-orange-400"; else ui.temp.className = "text-2xl md:text-4xl font-black text-red-500 animate-pulse";
+        let info = STATE_INFO[player.state]; ui.state.innerText = info.name; ui.infoArrange.innerText = info.arrange; ui.infoDist.innerText = info.dist; ui.infoMotion.innerText = info.motion; ui.infoMotion.className = `font-bold ${info.color}`;
+
+        if (phase.type === 'boss' && bossEntity) {
+            ui.heatBar.classList.add('hidden'); ui.bossBar.classList.remove('hidden'); ui.phaseOverlay.classList.add('hidden');
+            ui.mainHud.classList.add('boss-warning'); ui.bossBar.style.width = `${(bossEntity.hp / bossEntity.maxHp) * 100}%`;
+            ui.barLabel.innerHTML = `<span class="text-red-400 font-bold">🚨 온도가 정체되었습니다! 방해꾼 보스를 제압하십시오!</span>`;
+        } else {
+            ui.bossBar.classList.add('hidden'); ui.heatBar.classList.remove('hidden'); ui.mainHud.classList.remove('boss-warning');
+            ui.heatBar.style.width = `${Math.min(100, (player.currentHeat / phase.goalHeat) * 100)}%`;
+            if (phase.type === 'phase') { ui.heatBar.className = "absolute top-0 left-0 h-full bg-yellow-400 transition-all duration-100"; ui.phaseOverlay.classList.remove('hidden'); ui.barLabel.innerHTML = `<span class="text-yellow-300 font-bold">🚨 상태 변화 발생! 열에너지가 상태 변화에 사용됩니다!</span>`; } 
+            else { 
+                ui.heatBar.className = "absolute top-0 left-0 h-full bg-red-600 transition-all duration-100"; ui.phaseOverlay.classList.add('hidden'); 
+                ui.barLabel.innerHTML = `에너지를 모으면 입자 운동이 빨라지며 온도가 상승합니다!`; 
+            }
+        }
+    }
+
+    function drawWorld() {
+        ctx.fillStyle = '#0f172a'; ctx.fillRect(0, 0, canvas.width, canvas.height); ctx.save(); ctx.translate(-camera.x, -camera.y);
+        ctx.fillStyle = '#1e293b'; ctx.fillRect(0, 0, WORLD_W, WORLD_H);
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.04)'; ctx.lineWidth = 2; const G = 90; ctx.beginPath();
+        for(let x=0; x<=WORLD_W; x+=G) { ctx.moveTo(x, 0); ctx.lineTo(x, WORLD_H); } for(let y=0; y<=WORLD_H; y+=G) { ctx.moveTo(0, y); ctx.lineTo(WORLD_W, y); } ctx.stroke();
+        ctx.strokeStyle = 'rgba(251, 191, 36, 0.15)'; ctx.lineWidth = 4; ctx.strokeRect(300, 400, 1200, 1000); ctx.beginPath(); ctx.arc(900, 900, 140, 0, Math.PI*2); ctx.stroke(); ctx.beginPath(); ctx.moveTo(900, 400); ctx.lineTo(900, 1400); ctx.stroke(); 
+        ctx.strokeStyle = '#ef4444'; ctx.lineWidth = 8; ctx.strokeRect(0, 0, WORLD_W, WORLD_H);
+
+        obstacles.forEach(obs => {
+            ctx.fillStyle = obs.color; ctx.fillRect(obs.x, obs.y, obs.w, obs.h); ctx.strokeStyle = 'rgba(255, 255, 255, 0.2)'; ctx.lineWidth = 2; ctx.strokeRect(obs.x, obs.y, obs.w, obs.h);
+        });
+
+        lightnings.forEach(l => {
+            ctx.beginPath(); ctx.strokeStyle = `rgba(250, 204, 21, ${l.life * 4})`; ctx.lineWidth = 4;
+            for(let i=0; i<l.points.length-1; i++) {
+                let p1 = l.points[i], p2 = l.points[i+1]; ctx.moveTo(p1.x, p1.y); let segments = Math.max(2, Math.floor(Math.hypot(p2.x - p1.x, p2.y - p1.y) / 25)); let dx = p2.x - p1.x, dy = p2.y - p1.y;
+                for(let j=1; j<=segments; j++) { let nx = p1.x + dx * (j/segments); let ny = p1.y + dy * (j/segments); if(j !== segments) { nx += (Math.random() - 0.5) * 30; ny += (Math.random() - 0.5) * 30; } ctx.lineTo(nx, ny); }
+            } ctx.stroke(); ctx.shadowBlur = 12; ctx.shadowColor = '#fef08a'; ctx.stroke(); ctx.shadowBlur = 0;
+        });
+
+        energies.forEach(en => { ctx.beginPath(); ctx.arc(en.x, en.y, en.val === 3 ? 9 : 4.5, 0, Math.PI*2); ctx.fillStyle = '#f97316'; ctx.fill(); ctx.shadowBlur = 8; ctx.shadowColor = 'orange'; ctx.fill(); ctx.shadowBlur = 0; });
+        attacks.forEach(a => { ctx.beginPath(); ctx.arc(a.x, a.y, a.r, 0, Math.PI*2); ctx.strokeStyle = `rgba(251, 191, 36, ${a.life * 2})`; ctx.lineWidth = 4; ctx.stroke(); });
+        enemyProjectiles.forEach(p => { ctx.beginPath(); ctx.arc(p.x, p.y, 4.5, 0, Math.PI*2); ctx.fillStyle = p.color || '#93c5fd'; ctx.fill(); ctx.shadowBlur = 8; ctx.shadowColor = 'cyan'; ctx.fill(); ctx.shadowBlur = 0; });
+
+        enemies.forEach(e => {
+            ctx.beginPath();
+            if (e.isBoss) { 
+                ctx.save();
+                ctx.translate(e.x, e.y);
+                if (e.bossType === 'frost') {
+                    ctx.beginPath();
+                    for(let j=0; j<6; j++) {
+                        ctx.lineTo(e.size * Math.cos(j * Math.PI / 3), e.size * Math.sin(j * Math.PI / 3));
+                    }
+                    ctx.closePath();
+                    ctx.fillStyle = e.color; ctx.fill(); ctx.strokeStyle = 'white'; ctx.lineWidth = 3; ctx.stroke();
+                } else if (e.bossType === 'flame') {
+                    ctx.beginPath();
+                    for(let j=0; j<12; j++) {
+                        let r = j % 2 === 0 ? e.size : e.size * 0.5;
+                        let angle = j * Math.PI / 6 + (e.orbitalAngle * 3);
+                        ctx.lineTo(r * Math.cos(angle), r * Math.sin(angle));
+                    }
+                    ctx.closePath();
+                    ctx.fillStyle = e.color; ctx.fill(); ctx.strokeStyle = '#facc15'; ctx.lineWidth = 3; ctx.stroke();
+                }
+                ctx.restore();
+                ctx.fillStyle = 'red'; ctx.fillRect(e.x - e.size, e.y - e.size - 15, e.size*2, 6); 
+                ctx.fillStyle = 'lime'; ctx.fillRect(e.x - e.size, e.y - e.size - 15, (e.size*2) * (e.hp/e.maxHp), 6); 
+            } 
+            else {
+                if (e.type === 'shooter') { ctx.moveTo(e.x, e.y - e.size); ctx.lineTo(e.x + e.size, e.y); ctx.lineTo(e.x, e.y + e.size); ctx.lineTo(e.x - e.size, e.y); ctx.fillStyle = '#818cf8'; ctx.fill(); } 
+                else if(e.type === 'fast') { ctx.arc(e.x, e.y, e.size, 0, Math.PI*2); ctx.fillStyle = '#22d3ee'; ctx.fill(); } 
+                else if(e.type === 'tanker') { ctx.rect(e.x - e.size, e.y - e.size, e.size*2, e.size*2); ctx.fillStyle = '#cbd5e1'; ctx.fill(); } 
+                else { ctx.moveTo(e.x, e.y - e.size); ctx.lineTo(e.x + e.size, e.y + e.size); ctx.lineTo(e.x - e.size, e.y + e.size); ctx.fillStyle = '#38bdf8'; ctx.fill(); }
+            }
+        });
+
+        lasers.forEach(l => { ctx.beginPath(); ctx.moveTo(l.sx, l.sy); ctx.lineTo(l.ex, l.ey); ctx.strokeStyle = `rgba(239, 68, 68, ${l.life * 3})`; ctx.lineWidth = l.width; ctx.stroke(); ctx.strokeStyle = `rgba(255, 255, 255, ${l.life * 3})`; ctx.lineWidth = l.width * 0.4; ctx.stroke(); });
+        fx.forEach(f => { ctx.fillStyle = f.color; ctx.globalAlpha = f.life * 2; ctx.fillRect(f.x, f.y, 5, 5); ctx.globalAlpha = 1; });
+
+        ctx.save(); ctx.translate(player.x, player.y);
+        if(player.weapons.orbiterCount > 0) {
+            let orbRadius = 55;
+            for(let o=0; o<player.weapons.orbiterCount; o++) { let angle = orbiterAngle + (o * (Math.PI * 2 / player.weapons.orbiterCount)); let ox = Math.cos(angle)*orbRadius, oy = Math.sin(angle)*orbRadius; ctx.beginPath(); ctx.arc(ox, oy, 10, 0, Math.PI*2); ctx.fillStyle = '#facc15'; ctx.fill(); ctx.shadowBlur = 12; ctx.shadowColor = 'yellow'; ctx.fill(); ctx.shadowBlur=0; }
+        }
+
+        player.particles.forEach(p => {
+            ctx.beginPath(); ctx.arc(p.x, p.y, 4.5, 0, Math.PI*2);
+            if(player.state === 'solid' || player.state === 'melting') ctx.fillStyle = '#93c5fd'; else if(player.state === 'liquid' || player.state === 'boiling') ctx.fillStyle = '#60a5fa'; else ctx.fillStyle = '#f87171';
+            ctx.fill();
+            if(!p.isFree && player.state !== 'gas') { player.particles.forEach(other => { if(!other.isFree && p !== other) { if(Math.hypot(p.baseX - other.baseX, p.baseY - other.baseY) < 20) { ctx.beginPath(); ctx.moveTo(p.x, p.y); ctx.lineTo(other.x, other.y); ctx.strokeStyle = 'rgba(255, 255, 255, 0.35)'; ctx.lineWidth = 1; ctx.stroke(); } } }); }
+        });
+
+        if(player.hp < player.maxHp) { ctx.fillStyle = 'red'; ctx.fillRect(-18, 22, 36, 4); ctx.fillStyle = 'lime'; ctx.fillRect(-18, 22, 36*(player.hp/player.maxHp), 4); }
+        ctx.restore(); ctx.restore(); 
+    }
+
+    function drawMinimap() {
+        const w = minimapCanvas.width, h = minimapCanvas.height; mctx.clearRect(0, 0, w, h); const scaleX = w / WORLD_W, scaleY = h / WORLD_H;
+        let vx = camera.x * scaleX, vy = camera.y * scaleY, vw = canvas.width * scaleX, vh = canvas.height * scaleY;
+        mctx.fillStyle = 'rgba(255,255,255,0.08)'; mctx.fillRect(vx, vy, vw, vh); mctx.strokeStyle = 'rgba(255,255,255,0.25)'; mctx.strokeRect(vx, vy, vw, vh);
+        mctx.fillStyle = 'rgba(255, 255, 255, 0.15)'; obstacles.forEach(obs => { mctx.fillRect(obs.x * scaleX, obs.y * scaleY, obs.w * scaleX, obs.h * scaleY); });
+        mctx.fillStyle = '#ef4444'; enemies.forEach(e => { let s = e.isBoss ? 4.5 : 1.5; if(e.isBoss) mctx.fillStyle = '#a855f7'; mctx.fillRect(e.x * scaleX - s/2, e.y * scaleY - s/2, s, s); if(e.isBoss) mctx.fillStyle = '#ef4444'; });
+        mctx.fillStyle = '#3b82f6'; mctx.beginPath(); mctx.arc(player.x * scaleX, player.y * scaleY, 3.5, 0, Math.PI*2); mctx.fill(); mctx.strokeStyle = 'white'; mctx.lineWidth = 0.8; mctx.stroke();
+    }
+
+    function gameLoop(time) {
+        if (gameState !== 'playing') return;
+        let dt = (time - lastTime) / 1000; lastTime = time; if (dt > 0.1) dt = 0.1; 
+        updateGame(dt); drawWorld(); drawMinimap();
+        if (gameState === 'playing') requestAnimationFrame(gameLoop);
+    }
+
+    function endGame(isWin) {
+        gameState = 'gameover'; ui.layer.classList.add('hidden'); ui.xpBarContainer.classList.add('hidden'); ui.end.classList.remove('hidden');
+        if(window.innerWidth < 768) ui.joystickZone.style.display = 'none';
+        
+        const title = document.getElementById('endTitle'), desc = document.getElementById('endDesc');
+        if (isWin) {
+            title.innerText = "상태 변화 완료! ☁️"; title.className = "text-3xl md:text-4xl font-black mb-4 text-center text-transparent bg-clip-text bg-gradient-to-r from-cyan-400 via-emerald-400 to-indigo-400";
+            desc.innerHTML = `냉기 군단을 완벽히 녹이고, 기화하여 <strong>최종 목표 온도인 130℃를 돌파</strong>해 냈습니다!<br><br><span class="text-yellow-400 text-sm md:text-lg font-extrabold block mt-2">📚 상태 변화와 열에너지 핵심 요약:</span>고체 얼음이 액체 물로 변할 때(0℃), 그리고 액체 물이 기체 수증기로 변할 때(100℃) 온도가 더 이상 올라가지 않았던 것을 기억하시나요?<br><br>그 이유는 <strong>상태가 변하는 동안에는 외부에서 가해진 열에너지를 흡수하기 때문</strong>입니다! 이 구간에서 흡수한 에너지는 온도를 높이는 데 전혀 쓰이지 않고, <strong>상태를 변화시키는 목적에만 완벽히 이용</strong>됩니다.`;
+        } else {
+            title.innerText = "절대영도 봉인... 🧊"; title.className = "text-4xl md:text-5xl font-black mb-4 text-blue-500 text-center";
+            desc.innerHTML = `학교 체육관 구석에서 냉기 마귀들에게 열에너지를 모두 강탈당했습니다.<br><br>정체 구간(융해 및 기화 구간)에서는 온도가 오르지 않더라도 <strong>물질이 상태 변화를 위해 지속적으로 열에너지를 흡수하고 있는 중요한 순간</strong>입니다! 다음 도전에서는 장애물을 엄폐물로 활용하여 더 많은 구슬을 모아보세요!`;
+        }
+    }
+</script>
+</body>
+</html>
